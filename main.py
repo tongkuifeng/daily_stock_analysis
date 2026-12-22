@@ -44,7 +44,6 @@ if os.getenv("GITHUB_ACTIONS") != "true" and os.getenv("USE_PROXY", "false").low
     proxy_url = f"http://{proxy_host}:{proxy_port}"
     os.environ["http_proxy"] = proxy_url
     os.environ["https_proxy"] = proxy_url
-
     int a = 1/0
 
 _packaged_import_probe = os.getenv("DSA_PACKAGED_IMPORT_PROBE")
