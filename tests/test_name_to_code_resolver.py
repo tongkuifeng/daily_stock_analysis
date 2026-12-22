@@ -642,16 +642,20 @@ class TestAkShareSingleFlightConcurrency:
             t2, r2 = _run_resolver_in_thread("浦发银行")
             # 拉取持续挂起时，所有冷启动等待者（含触发拉取的那一个）都必须
             # 在超时上界内自行返回，而非无限等待
+            t1.join(timeout=10)
             t2.join(timeout=10)
+            # 必须在放行抓取前确认两个等待者均已降级；仅等待 t2 不能
+            # 保证 t1 已返回，否则 finally 放行后 t1 可能拿到成功结果。
+            assert not t1.is_alive() and not t2.is_alive()
+            assert r1.get("value") == []
+            assert r2.get("value") == []
         finally:
             fake.release_fetch.set()
             t1.join(timeout=10)
             if t2 is not None:
                 t2.join(timeout=10)
         assert not t1.is_alive() and not t2.is_alive()
-        # 超时退化为本地库解析；后台拉取不受等待者超时影响，仍单次完成
-        assert r1.get("value") == []
-        assert r2.get("value") == []
+        # 后台拉取不受等待者超时影响，仍单次完成
         assert fake.calls == 1
         assert _wait_until(
             lambda: ntc._akshare_cache is not None
@@ -843,6 +847,49 @@ class TestWarmupIdempotent:
             and ntc._akshare_cache[1] == {"浦发银行": "600000"}
         )
         assert fake.calls == 1
+
+    @pytest.mark.usefixtures("real_akshare_path")
+    def test_warmup_suppressed_by_env_without_network_or_disk_write(self, monkeypatch):
+        fake = _FakeAkShareFetch()
+        monkeypatch.setattr(ntc, "_fetch_akshare_df", fake.fetch)
+        monkeypatch.setenv(ntc.AKSHARE_WARMUP_SUPPRESS_ENV, "true")
+
+        ntc.warmup_akshare_cache()
+        assert not fake.fetch_started.wait(timeout=0.2)
+        assert fake.calls == 0
+        assert ntc._akshare_inflight is None
+        assert not ntc._AKSHARE_DISK_CACHE_PATH.exists()
+
+    def test_env_cache_path_overrides_default_disk_cache(self, monkeypatch, tmp_path):
+        saved = (
+            ntc._akshare_cache,
+            ntc._akshare_failure_cache,
+            ntc._akshare_merged,
+            ntc._akshare_inflight,
+            ntc._akshare_disk_checked,
+        )
+        custom_cache = tmp_path / "isolated" / "akshare_name_map.json"
+        monkeypatch.setenv(ntc.AKSHARE_NAME_CACHE_PATH_ENV, str(custom_cache))
+        ntc._akshare_cache = None
+        ntc._akshare_failure_cache = None
+        ntc._akshare_merged = None
+        ntc._akshare_inflight = None
+        ntc._akshare_disk_checked = False
+        try:
+            assert ntc._get_akshare_disk_cache_path() == custom_cache
+            ntc._persist_akshare_map({"浦发银行": "600000"})
+            assert custom_cache.is_file()
+
+            # Reset memory state and confirm reload reads custom_cache with zero network
+            ntc._akshare_cache = None
+            ntc._akshare_disk_checked = False
+            never = _FakeAkShareFetch()
+            monkeypatch.setattr(ntc, "_fetch_akshare_df", never.fetch)
+            assert ntc._get_akshare_name_to_code() == {"浦发银行": "600000"}
+            assert never.calls == 0
+        finally:
+            ntc._akshare_cache, ntc._akshare_failure_cache, ntc._akshare_merged = saved[:3]
+            ntc._akshare_inflight, ntc._akshare_disk_checked = saved[3:]
 
 
 # ---------------------------------------------------------------------------
